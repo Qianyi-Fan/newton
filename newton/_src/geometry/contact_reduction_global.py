@@ -567,8 +567,11 @@ class GlobalContactReducer:
         Uses a combined kernel that clears both hashtable keys, values, and aggregate force,
         followed by a small kernel to zero the counters.
         """
-        # Use fixed thread count for efficient GPU utilization
-        num_threads = min(1024, self.hashtable.capacity)
+        # The grid-stride loop handles the same active slots at any launch size.
+        # Four blocks left most SMs idle for large batched contact sets.
+        device = wp.get_device(self.device)
+        workers = device.sm_count * 256 if device.is_cuda else 1024
+        num_threads = min(workers, self.hashtable.capacity)
 
         # Single kernel clears keys, values, and hydroelastic aggregates for active entries
         wp.launch(
