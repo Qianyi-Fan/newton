@@ -479,14 +479,15 @@ class SolverVBD(SolverBase):
             # Adjacency and dimensions
             self.rigid_adjacency = self._compute_rigid_force_element_adjacency(model).to(self.device)
 
-            # Force accumulation arrays
-            self.body_torques = wp.zeros(self.model.body_count, dtype=wp.vec3, device=self.device)
-            self.body_forces = wp.zeros(self.model.body_count, dtype=wp.vec3, device=self.device)
-
-            # Hessian blocks (6x6 block structure: angular-angular, angular-linear, linear-linear)
-            self.body_hessian_aa = wp.zeros(self.model.body_count, dtype=wp.mat33, device=self.device)
-            self.body_hessian_al = wp.zeros(self.model.body_count, dtype=wp.mat33, device=self.device)
-            self.body_hessian_ll = wp.zeros(self.model.body_count, dtype=wp.mat33, device=self.device)
+            # Shared allocation: clear the two force vectors and three Hessians
+            # with one launch. Views retain the existing kernel interfaces.
+            count = self.model.body_count
+            self._body_contact_scratch = wp.zeros((11, count, 3), dtype=float, device=self.device)
+            self.body_forces = self._body_contact_scratch[0].view(wp.vec3)
+            self.body_torques = self._body_contact_scratch[1].view(wp.vec3)
+            self.body_hessian_ll = self._body_contact_scratch[2:5].reshape((count, 3, 3)).view(wp.mat33)
+            self.body_hessian_al = self._body_contact_scratch[5:8].reshape((count, 3, 3)).view(wp.mat33)
+            self.body_hessian_aa = self._body_contact_scratch[8:11].reshape((count, 3, 3)).view(wp.mat33)
 
             # Per-body contact lists
             # Body-body (rigid-rigid) contact adjacency (CSR-like: per-body counts and flat index array)
@@ -1778,11 +1779,7 @@ class SolverVBD(SolverBase):
             return
 
         # Zero out forces and hessians
-        self.body_torques.zero_()
-        self.body_forces.zero_()
-        self.body_hessian_aa.zero_()
-        self.body_hessian_al.zero_()
-        self.body_hessian_ll.zero_()
+        self._body_contact_scratch.zero_()
 
         body_color_groups = model.body_color_groups
 
