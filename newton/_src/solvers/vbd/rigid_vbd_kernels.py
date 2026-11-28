@@ -1574,6 +1574,9 @@ def accumulate_body_body_contacts_per_body(
     num_contacts = body_contact_counts[body_id]
     if num_contacts > body_contact_buffer_pre_alloc:
         num_contacts = body_contact_buffer_pre_alloc
+    # Empty lanes otherwise issue 33 contended atomic additions of zero.
+    if thread_id_within_body >= num_contacts:
+        return
 
     force_acc = wp.vec3(0.0)
     torque_acc = wp.vec3(0.0)
