@@ -32,6 +32,11 @@ class SDFData:
     with the same spatial extents but different resolutions.
     """
 
+    # Optional immutable dense cache of the same sparse voxel values.
+    # Index coordinates outside this cache still use the sparse volume.
+    sparse_cache: wp.array3d(dtype=float)
+    sparse_cache_lower: wp.vec3i
+
     # Sparse (narrow band) SDF - high resolution near surface
     sparse_sdf_ptr: wp.uint64
     sparse_voxel_size: wp.vec3
@@ -50,6 +55,12 @@ class SDFData:
 
     # Whether shape_scale was baked into the SDF
     scale_baked: wp.bool
+
+
+@wp.kernel
+def _cache_sparse_voxels(volume: wp.uint64, lower: wp.vec3i, values: wp.array3d(dtype=float)):
+    i, j, k = wp.tid()
+    values[i, j, k] = wp.volume_lookup_f(volume, lower[0] + i, lower[1] + j, lower[2] + k)
 
 
 class SDF:
@@ -72,6 +83,33 @@ class SDF:
         self.sparse_volume = sparse_volume
         self.coarse_volume = coarse_volume
         self.block_coords = block_coords
+
+    def enable_dense_cache(self, max_bytes: int = 256 * 1024 * 1024) -> bool:
+        """Cache sparse voxel values without changing resolution or interpolation.
+
+        Call before model finalization. Returns False if no sparse volume exists
+        or the cache exceeds ``max_bytes`` [bytes]. The SDF owns the allocation,
+        so replicated shapes share it and captured graphs retain its lifetime.
+        """
+        if getattr(self, "_sparse_cache", None) is not None:
+            return True
+        if self.sparse_volume is None or max_bytes <= 0:
+            return False
+        tiles = self.sparse_volume.get_tiles().numpy()
+        if len(tiles) == 0:
+            return False
+        lower = tiles.min(axis=0).astype(np.int32) - 1
+        upper = tiles.max(axis=0).astype(np.int32) + 9
+        dims = tuple(int(v) for v in upper - lower)
+        if int(np.prod(dims, dtype=np.int64)) * 4 > max_bytes:
+            return False
+        values = wp.empty(dims, dtype=float, device=self.sparse_volume.device)
+        lower_wp = wp.vec3i(*lower)
+        wp.launch(_cache_sparse_voxels, dim=dims, inputs=[self.sparse_volume.id, lower_wp, values], device=values.device)
+        self._sparse_cache = values
+        self.data.sparse_cache = values
+        self.data.sparse_cache_lower = lower_wp
+        return True
 
     def to_kernel_data(self) -> SDFData:
         """Return kernel-facing SDF payload."""

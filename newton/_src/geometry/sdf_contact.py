@@ -166,6 +166,40 @@ def sample_sdf_grad_using_mesh(
 
 
 @wp.func
+def sample_sparse_sdf_grad(sdf_data: SDFData, uvw: wp.vec3) -> tuple[float, wp.vec3]:
+    base = wp.vec3i(int(wp.floor(uvw[0])), int(wp.floor(uvw[1])), int(wp.floor(uvw[2])))
+    local = base - sdf_data.sparse_cache_lower
+    cache = sdf_data.sparse_cache
+    if (
+        cache
+        and local[0] >= 0
+        and local[1] >= 0
+        and local[2] >= 0
+        and local[0] + 1 < cache.shape[0]
+        and local[1] + 1 < cache.shape[1]
+        and local[2] + 1 < cache.shape[2]
+    ):
+        frac = uvw - wp.vec3(float(base[0]), float(base[1]), float(base[2]))
+        value = float(0.0)
+        grad = wp.vec3(0.0)
+        # Same corner order and weights as Warp volume_sample_grad_f.
+        for corner in range(8):
+            x = (corner >> 2) & 1
+            y = (corner >> 1) & 1
+            z = corner & 1
+            wx = frac[0] if x else 1.0 - frac[0]
+            wy = frac[1] if y else 1.0 - frac[1]
+            wz = frac[2] if z else 1.0 - frac[2]
+            v = cache[local[0] + x, local[1] + y, local[2] + z]
+            value += wx * wy * wz * v
+            grad += wp.vec3(float(2 * x - 1) * wy * wz, float(2 * y - 1) * wx * wz, float(2 * z - 1) * wx * wy) * v
+        return value, grad
+    grad = wp.vec3(0.0)
+    value = wp.volume_sample_grad_f(sdf_data.sparse_sdf_ptr, uvw, wp.Volume.LINEAR, grad)
+    return value, grad
+
+
+@wp.func
 def sample_sdf_extrapolated(
     sdf_data: SDFData,
     sdf_pos: wp.vec3,
@@ -201,7 +235,10 @@ def sample_sdf_extrapolated(
 
     if inside_extent:
         sparse_idx = wp.volume_world_to_index(sdf_data.sparse_sdf_ptr, sdf_pos)
-        sparse_dist = wp.volume_sample_f(sdf_data.sparse_sdf_ptr, sparse_idx, wp.Volume.LINEAR)
+        if sdf_data.sparse_cache:
+            sparse_dist, _ = sample_sparse_sdf_grad(sdf_data, sparse_idx)
+        else:
+            sparse_dist = wp.volume_sample_f(sdf_data.sparse_sdf_ptr, sparse_idx, wp.Volume.LINEAR)
 
         if sparse_dist >= wp.static(MAXVAL * 0.99) or wp.isnan(sparse_dist):
             # Fallback to coarse grid when sparse sample is diluted by background
@@ -261,7 +298,7 @@ def sample_sdf_grad_extrapolated(
 
     if inside_extent:
         sparse_idx = wp.volume_world_to_index(sdf_data.sparse_sdf_ptr, sdf_pos)
-        sparse_dist = wp.volume_sample_grad_f(sdf_data.sparse_sdf_ptr, sparse_idx, wp.Volume.LINEAR, gradient)
+        sparse_dist, gradient = sample_sparse_sdf_grad(sdf_data, sparse_idx)
 
         if sparse_dist >= wp.static(MAXVAL * 0.99) or wp.isnan(sparse_dist):
             # Fallback to coarse grid when sparse sample is diluted by background
